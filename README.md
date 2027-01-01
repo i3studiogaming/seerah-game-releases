@@ -1,2 +1,4 @@
-# seerah-game-releases
-Journey Through Revelation - installers and automatic updates
+# From Hira to Madinah
+Installers and automatic updates for the desktop game.
+
+© 2026 MiIslam LLC. All rights reserved.

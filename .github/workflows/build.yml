@@ -1,0 +1,82 @@
+# Builds the Windows installer from the private source, installs it, and plays the game to test it.
+# Runs when build.json changes. Publishes only when build.json says "publish": true.
+# No files are kept from a test run, because this repo is public.
+name: Windows build
+on:
+  push:
+    branches: [main]
+    paths: [build.json]
+permissions:
+  contents: write
+concurrency: build
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read build.json
+        id: b
+        run: |
+          $b = Get-Content build.json -Raw | ConvertFrom-Json
+          "version=$($b.version)" >> $env:GITHUB_OUTPUT
+          "publish=$("$($b.publish)".ToLower())" >> $env:GITHUB_OUTPUT
+      - name: Get the source
+        uses: actions/checkout@v4
+        with:
+          repository: i3studiogaming/seerah-game
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+          path: game
+          sparse-checkout: |
+            app
+            build
+            tests
+            tools
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check the version
+        working-directory: game
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($v -ne '${{ steps.b.outputs.version }}') { throw "The source is version $v, build.json asks for ${{ steps.b.outputs.version }}" }
+      - name: Install parts
+        working-directory: game
+        run: npm ci
+      - name: Build the installer
+        working-directory: game
+        run: npx electron-builder --win --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Install the game
+        working-directory: game
+        run: |
+          $s = Get-ChildItem dist -Filter *-Setup-*.exe | Select-Object -First 1
+          $p = Start-Process $s.FullName -ArgumentList '/S','/currentuser' -Wait -PassThru
+          if ($p.ExitCode) { throw "Setup ended with $($p.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\From Hira to Madinah\From Hira to Madinah.exe"
+          if (!(Test-Path $exe)) { Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter *.exe | Select-Object FullName; throw 'The game was not installed where expected' }
+          "EXE=$exe" >> $env:GITHUB_ENV
+          Write-Host "Installed. $([math]::Round($s.Length/1MB)) MB setup file."
+      - name: Play the installed game
+        working-directory: game
+        timeout-minutes: 15
+        run: |
+          npm i --no-save playwright | Out-Null
+          node tests/test_desktop_app.js
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - name: Publish
+        if: steps.b.outputs.publish == 'true'
+        working-directory: game/dist
+        run: |
+          $f = (Get-ChildItem -Filter *-Setup-*.exe).Name, (Get-ChildItem -Filter *.blockmap).Name, 'latest.yml'
+          gh release create "v${{ steps.b.outputs.version }}" @f -R i3studiogaming/seerah-game-releases --target main --title "From Hira to Madinah ${{ steps.b.outputs.version }}" --notes "Windows installer."
+        env:
+          GH_TOKEN: ${{ github.token }}
