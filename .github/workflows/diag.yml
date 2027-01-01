@@ -6,19 +6,15 @@ on:
 permissions:
   contents: read
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: pwsh
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           repository: i3studiogaming/seerah-game
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
-          path: game
           sparse-checkout: |
             app
             build
@@ -28,16 +24,32 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - working-directory: game
+      - run: sudo dpkg --add-architecture i386 && sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends wine wine32:i386 xvfb >/dev/null
+      - run: npm ci >/dev/null && xvfb-run -a npx electron-builder --win --x64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          WINEDEBUG: '-all'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup
+          path: dist/*.exe
+          retention-days: 1
+          compression-level: 0
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+          path: dist
+      - shell: pwsh
         run: |
-          npm ci | Out-Null
-          npx electron-builder --win --publish never | Select-String -Pattern 'rror|block map|nsis'
           $d = "$env:LOCALAPPDATA\Programs\From Hira to Madinah"
-          foreach ($v in @('dist')) { foreach ($arg in '/S /currentuser','/S') { $codes = @(); 1..20 | % {
+          foreach ($arg in '/S /currentuser','/S') { $codes = @(); 1..20 | % {
             if (Test-Path "$d\Uninstall From Hira to Madinah.exe") { Start-Process "$d\Uninstall From Hira to Madinah.exe" -ArgumentList "/S","/currentuser","_?=$d" -Wait; Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue }
-            $p = Start-Process (Resolve-Path "$v\From-Hira-to-Madinah-Setup.exe") -ArgumentList $arg -Wait -PassThru
+            $p = Start-Process (Resolve-Path "dist\From-Hira-to-Madinah-Setup.exe") -ArgumentList $arg -Wait -PassThru
             $codes += "$($p.ExitCode)/$(Test-Path "$d\From Hira to Madinah.exe")" }
-            Write-Host "RESULT $v [$arg] $($codes -join ' ')" } }
+            Write-Host "RESULT [$arg] $($codes -join ' ')" }
           Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000} -MaxEvents 3 -ErrorAction SilentlyContinue | % { Write-Host "CRASH $($_.Message -replace '\s+',' ')" }
