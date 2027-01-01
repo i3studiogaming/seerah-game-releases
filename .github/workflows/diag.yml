@@ -33,13 +33,9 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           npm ci | Out-Null
-          npx electron-builder --win --publish never | Select-String -Pattern 'rror|block map'
-          Rename-Item dist distA
-          $j = Get-Content package.json -Raw | ConvertFrom-Json
-          $j.build.nsis.PSObject.Properties.Remove('license'); $j | ConvertTo-Json -Depth 20 | Set-Content package.json
-          npx electron-builder --win --publish never | Select-String -Pattern 'rror|block map'
+          npx electron-builder --win --publish never | Select-String -Pattern 'rror|block map|nsis'
           $d = "$env:LOCALAPPDATA\Programs\From Hira to Madinah"
-          foreach ($v in 'distA','dist') { foreach ($arg in '/S /currentuser','/S') { $codes = @(); 1..8 | % {
+          foreach ($v in @('dist')) { foreach ($arg in '/S /currentuser','/S') { $codes = @(); 1..20 | % {
             if (Test-Path "$d\Uninstall From Hira to Madinah.exe") { Start-Process "$d\Uninstall From Hira to Madinah.exe" -ArgumentList "/S","/currentuser","_?=$d" -Wait; Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue }
             $p = Start-Process (Resolve-Path "$v\From-Hira-to-Madinah-Setup.exe") -ArgumentList $arg -Wait -PassThru
             $codes += "$($p.ExitCode)/$(Test-Path "$d\From Hira to Madinah.exe")" }
