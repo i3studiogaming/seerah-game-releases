@@ -1,31 +1,30 @@
-# Builds the Windows installer from the private source, installs it, and plays the game to test it.
-# Runs when build.json changes. Publishes only when build.json says "publish": true.
-# No files are kept from a test run, because this repo is public.
+# Builds the Windows installer from the private source, installs it on Windows, plays the game, and publishes it.
+# Runs when build.json changes. Publishes only when build.json says "publish": true and every test passed.
+# The installer is made on Linux because the newer installer tool (NSIS 3.12) can't be run on Windows yet, and the
+# older one made installers that crashed on about 1 in 4 installs.
 name: Windows build
 on:
   push:
     branches: [main]
     paths: [build.json]
 permissions:
-  contents: write
+  contents: read
 concurrency: build
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: pwsh
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.b.outputs.version }}
+      publish: ${{ steps.b.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Read build.json
-        id: b
+      - id: b
         run: |
-          $b = Get-Content build.json -Raw | ConvertFrom-Json
-          "version=$($b.version)" >> $env:GITHUB_OUTPUT
-          "publish=$("$($b.publish)".ToLower())" >> $env:GITHUB_OUTPUT
+          echo "version=$(jq -r .version build.json)" >> "$GITHUB_OUTPUT"
+          echo "publish=$(jq -r .publish build.json)" >> "$GITHUB_OUTPUT"
       - name: Get the source
         uses: actions/checkout@v4
         with:
@@ -38,38 +37,71 @@ jobs:
             build
             legal
             license
-            tests
             tools
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Check the version
         working-directory: game
-        run: |
-          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($v -ne '${{ steps.b.outputs.version }}') { throw "The source is version $v, build.json asks for ${{ steps.b.outputs.version }}" }
-      - name: Install parts
-        working-directory: game
-        run: npm ci
+        run: test "$(jq -r .version package.json)" = "${{ steps.b.outputs.version }}"
+      - name: Wine, for making the uninstaller
+        run: sudo dpkg --add-architecture i386 && sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends wine wine32:i386 xvfb >/dev/null
       - name: Build the installer
         working-directory: game
-        run: npx electron-builder --win --publish never
+        run: npm ci >/dev/null && xvfb-run -a npx electron-builder --win --x64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - name: Install the game
-        working-directory: game
+          WINEDEBUG: '-all'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup
+          path: |
+            game/dist/*.exe
+            game/dist/*.blockmap
+            game/dist/latest.yml
+          retention-days: 1
+          compression-level: 0
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+          path: dist
+      - name: Install the game, 6 times over itself
         run: |
-          $s = Get-ChildItem dist -Filter *-Setup.exe | Select-Object -First 1
-          $p = Start-Process $s.FullName -ArgumentList '/S','/currentuser' -Wait -PassThru
-          if ($p.ExitCode) { throw "Setup ended with $($p.ExitCode)" }
           $exe = "$env:LOCALAPPDATA\Programs\From Hira to Madinah\From Hira to Madinah.exe"
-          if (!(Test-Path $exe)) { Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter *.exe | Select-Object FullName; throw 'The game was not installed where expected' }
+          1..6 | % {
+            $p = Start-Process (Resolve-Path dist\From-Hira-to-Madinah-Setup.exe) -ArgumentList '/S','/currentuser' -Wait -PassThru
+            if ($p.ExitCode -or !(Test-Path $exe)) { throw "Install $_ ended with $($p.ExitCode)" } }
           "EXE=$exe" >> $env:GITHUB_ENV
-          Write-Host "Installed. $([math]::Round($s.Length/1MB)) MB setup file."
+          Write-Host "Installed 6 of 6 times."
+      - name: Get the tests
+        uses: actions/checkout@v4
+        with:
+          repository: i3studiogaming/seerah-game
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+          path: game
+          sparse-checkout: |
+            app
+            build
+            license
+            tests
+            tools
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Play the installed game (the free part)
         working-directory: game
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
+          npm ci | Out-Null
           npm i --no-save playwright | Out-Null
           node tests/test_desktop_app.js
         env:
@@ -80,11 +112,18 @@ jobs:
         run: |
           $env:EXE = ''
           node tests/test_desktop_app.js
-      - name: Publish
-        if: steps.b.outputs.publish == 'true'
-        working-directory: game/dist
-        run: |
-          $f = (Get-ChildItem -Filter *-Setup.exe).Name, (Get-ChildItem -Filter *.blockmap).Name, 'latest.yml'
-          gh release create "v${{ steps.b.outputs.version }}" @f -R i3studiogaming/seerah-game-releases --target main --title "From Hira to Madinah ${{ steps.b.outputs.version }}" --notes "Era 1 is free. A license code from https://www.miislam.com/programs/from-hira-to-madinah opens the full game."
+  publish:
+    needs: [build, windows]
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+          path: dist
+      - run: gh release create "v$V" dist/* -R "$GITHUB_REPOSITORY" --target main --title "From Hira to Madinah $V" --notes "Era 1 is free. A license code from https://www.miislam.com/programs/from-hira-to-madinah opens the full game."
         env:
+          V: ${{ needs.build.outputs.version }}
           GH_TOKEN: ${{ github.token }}

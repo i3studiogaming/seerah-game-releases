@@ -1,5 +1,5 @@
 {
   "version": "1.0.0",
-  "publish": false,
-  "run": 2
+  "publish": true,
+  "run": 3
 }
