@@ -1,0 +1,47 @@
+name: Installer check
+on:
+  push:
+    branches: [main]
+    paths: [diag.txt]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: i3studiogaming/seerah-game
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+          path: game
+          sparse-checkout: |
+            app
+            build
+            legal
+            license
+            tools
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: game
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm ci | Out-Null
+          npx electron-builder --win --publish never | Select-String -Pattern 'rror|block map'
+          Rename-Item dist distA
+          $j = Get-Content package.json -Raw | ConvertFrom-Json
+          $j.build.nsis.PSObject.Properties.Remove('license'); $j | ConvertTo-Json -Depth 20 | Set-Content package.json
+          npx electron-builder --win --publish never | Select-String -Pattern 'rror|block map'
+          $d = "$env:LOCALAPPDATA\Programs\From Hira to Madinah"
+          foreach ($v in 'distA','dist') { foreach ($arg in '/S /currentuser','/S') { $codes = @(); 1..8 | % {
+            if (Test-Path "$d\Uninstall From Hira to Madinah.exe") { Start-Process "$d\Uninstall From Hira to Madinah.exe" -ArgumentList "/S","/currentuser","_?=$d" -Wait; Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue }
+            $p = Start-Process (Resolve-Path "$v\From-Hira-to-Madinah-Setup.exe") -ArgumentList $arg -Wait -PassThru
+            $codes += "$($p.ExitCode)/$(Test-Path "$d\From Hira to Madinah.exe")" }
+            Write-Host "RESULT $v [$arg] $($codes -join ' ')" } }
+          Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000} -MaxEvents 3 -ErrorAction SilentlyContinue | % { Write-Host "CRASH $($_.Message -replace '\s+',' ')" }
